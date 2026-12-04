@@ -1,7 +1,5 @@
 use std::{
-    cell::Cell,
     f32::consts::{FRAC_PI_2, TAU},
-    rc::Rc,
     time::Duration,
 };
 
@@ -11,7 +9,7 @@ use nsh_core::{desktop::ResizeEdge, prelude::*};
 
 use crate::{
     State,
-    model::{Countdown, Indicator, indicator, remaining},
+    model::{Countdown, Indicator, Language, indicator, remaining},
 };
 
 const ROW_GAP: f32 = 14.0;
@@ -19,7 +17,13 @@ const REORDER_HOLD: Duration = Duration::from_millis(300);
 
 pub(super) fn content(state: State) -> impl IntoElement {
     let language = computed(move || state.config.with(|config| config.language));
-    let count = computed(move || state.config.with(|config| config.countdowns.len()));
+    let items = computed(move || {
+        state
+            .config
+            .with(|config| config.ordered().into_iter().cloned().collect::<Vec<_>>())
+    });
+    let count = computed(move || items.with(Vec::len));
+    let empty = computed(move || count.get() == 0);
     let padding = computed(|| ((window().width.0 - 240.) * 0.035 + 12.).clamp(12., 20.));
     let countdown_size = computed(|| (20. + (window().width.0 - 240.) * 0.05).clamp(20., 26.));
     let row_height = computed(move || {
@@ -48,7 +52,7 @@ pub(super) fn content(state: State) -> impl IntoElement {
                 .window_drag(true)
                 .child(
                     text("Countdowner")
-                        .font_family(crate::model::Language::En.ui_font())
+                        .font_family(Language::En.ui_font())
                         .font_weight(FontWeight::SEMIBOLD)
                         .flex_1()
                         .text_color(move || theme().foreground),
@@ -73,50 +77,42 @@ pub(super) fn content(state: State) -> impl IntoElement {
                 ),
         )
         .child(view().h(px(1.)).flex_shrink_0().bg(move || theme().border))
-        .child(scroll().flex_1().min_h(px(0.)).child(dynamic(move || {
-            state.config.with(|config| {
-                let items = config.ordered();
-                if items.is_empty() {
-                    return text(config.language.tr("emptyCountdowns"))
-                        .text_color(move || theme().muted_foreground)
-                        .into_element();
-                }
-                view()
-                    .gap(px(ROW_GAP))
-                    .child(
-                        items
-                            .iter()
-                            .enumerate()
-                            .map(|(index, item)| {
-                                row(
-                                    state,
-                                    (*item).clone(),
-                                    index,
-                                    items.len(),
-                                    row_height,
-                                    countdown_size,
-                                )
-                                .into_element()
-                            })
-                            .collect::<Vec<_>>(),
-                    )
-                    .into_element()
+        .child(scroll().flex_1().min_h(px(0.)).child(
+            when(empty, move || {
+                text(move || language.get().tr("emptyCountdowns"))
+                    .text_color(move || theme().muted_foreground)
             })
-        })))
+            .otherwise(move || {
+                view().gap(px(ROW_GAP)).child(each(
+                    items,
+                    |item: &Countdown| item.id.clone(),
+                    move |item, index| {
+                        row(
+                            state,
+                            language,
+                            item,
+                            index,
+                            count,
+                            row_height,
+                            countdown_size,
+                        )
+                    },
+                ))
+            }),
+        ))
         .child(resize_handles())
 }
 
 fn row(
     state: State,
-    item: Countdown,
-    index: usize,
-    count: usize,
+    language: Memo<Language>,
+    item: ReadSignal<Countdown>,
+    index: ReadSignal<usize>,
+    count: Memo<usize>,
     row_height: Memo<f32>,
     countdown_size: Memo<f32>,
 ) -> impl IntoElement {
-    let language = state.config.with_untracked(|config| config.language);
-    let target = item.target;
-    let id = item.id;
+    let id = item.with_untracked(|item| item.id.clone());
     let graphic_scale = computed(|| ((window().width.0 - 240.) / 340. + 0.73).clamp(0.73, 1.06));
     let deleting = {
         let id = id.clone();
@@ -126,7 +122,8 @@ fn row(
                 .with(|pending| pending.as_deref() == Some(id.as_str()))
         })
     };
-    let drag_started = Rc::new(Cell::new(None::<nsh_core::time::Instant>));
+    let ind = computed(move || indicator(item.with(|item| item.target), state.now.get()));
+    let drag_started = stored(None::<nsh_core::time::Instant>);
     let dragging = signal(false);
     let handle = view()
         .size(px(24.))
@@ -135,19 +132,16 @@ fn row(
         .justify_center()
         .rounded(px(4.))
         .hover(|style| style.bg(move || theme().muted))
-        .label(language.tr("reorder"))
+        .label(move || language.get().tr("reorder"))
         .pan_enabled(!state.read_only)
-        .on_press_down({
-            let started = Rc::clone(&drag_started);
-            move || {
-                state.deleting.set(None);
-                started.set(Some(nsh_core::time::now()));
-            }
+        .on_press_down(move || {
+            state.deleting.set(None);
+            drag_started.replace(Some(nsh_core::time::now()));
         })
         .on_pan_start(move |_: &PanEvent| {
             dragging.set(
                 drag_started
-                    .take()
+                    .replace(None)
                     .is_some_and(|start| nsh_core::time::now() - start >= REORDER_HOLD),
             );
         })
@@ -156,9 +150,11 @@ fn row(
             move |pan: &PanEvent| {
                 let dragged = dragging.get_untracked();
                 dragging.set(false);
-                if !dragged || pan.cancelled {
+                let count = count.get_untracked();
+                if !dragged || pan.cancelled || count == 0 {
                     return;
                 }
+                let index = index.get_untracked();
                 let steps =
                     (pan.translation.y.0 / (row_height.get_untracked() + ROW_GAP)).round() as isize;
                 let anchor = index.saturating_add_signed(steps).min(count - 1);
@@ -194,7 +190,7 @@ fn row(
         })
         .focus_visible(|style| style.border_1().border_color(move || theme().ring))
         .accessibility_label(move || {
-            Some(SharedString::from(language.tr(if deleting.get() {
+            Some(SharedString::from(language.get().tr(if deleting.get() {
                 "confirmDelete"
             } else {
                 "delete"
@@ -244,7 +240,7 @@ fn row(
             if dragging.get() {
                 theme().muted
             } else {
-                hsla(0., 0., 0., 0.).into()
+                AdaptiveColor::TRANSPARENT
             }
         })
         .child(
@@ -253,8 +249,8 @@ fn row(
                 .min_w(px(0.))
                 .gap(px(2.))
                 .child(
-                    text(item.title)
-                        .font_family(language.title_font())
+                    text(move || item.with(|item| item.title.clone()))
+                        .font_family(move || language.get().title_font())
                         .text_size(px(14.))
                         .line_height(px(16.))
                         .font_weight(FontWeight::NORMAL)
@@ -262,18 +258,22 @@ fn row(
                         .number_of_lines(2u32),
                 )
                 .child(
-                    text(move || language.remaining(remaining(target, state.now.get())))
-                        .text_size(move || px(countdown_size.get()))
-                        .line_height(move || px(countdown_size.get() + 1.))
-                        .number_of_lines(2u32)
-                        .tabular_nums()
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(move || theme().foreground),
+                    text(move || {
+                        language
+                            .get()
+                            .remaining(remaining(item.with(|item| item.target), state.now.get()))
+                    })
+                    .text_size(move || px(countdown_size.get()))
+                    .line_height(move || px(countdown_size.get() + 1.))
+                    .number_of_lines(2u32)
+                    .tabular_nums()
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(move || theme().foreground),
                 )
                 .child(
                     text(move || {
                         let _ = locale_settings();
-                        target
+                        item.with(|item| item.target)
                             .with_timezone(&Local)
                             .format("%Y-%m-%d %H:%M")
                             .to_string()
@@ -285,21 +285,18 @@ fn row(
                     .truncate(),
                 ),
         )
-        .child(dynamic(move || {
-            let state = indicator(target, state.now.get());
-            if matches!(state, Indicator::Empty) {
-                return None;
-            }
-            Some(
-                canvas(move || paint_indicator(&state, graphic_scale.get()))
+        .child(when(
+            move || !matches!(ind.get(), Indicator::Empty),
+            move || {
+                canvas(move || paint_indicator(&ind.get(), graphic_scale.get()))
                     .w(move || px(96. * graphic_scale.get()))
                     .h(move || px(72. * graphic_scale.get()))
                     .flex_shrink_0()
                     .rounded(px(6.))
                     .bg(move || theme().muted)
-                    .label(language.tr("countdownIndicator")),
-            )
-        }))
+                    .label(move || language.get().tr("countdownIndicator"))
+            },
+        ))
         .child(view().gap(px(4.)).child(remove).child(handle))
 }
 

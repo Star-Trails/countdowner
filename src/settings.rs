@@ -1,13 +1,11 @@
 use chrono::{Duration, Local, NaiveDate, NaiveDateTime, Timelike};
 use nsh_base::{
     CalendarEntry, CalendarItemKind, DatePickerValue, PickedDate, button, checkbox, date_picker,
-    input, number_input, theme,
+    input, link, number_input, radio, radio_group, theme,
 };
 use nsh_core::{
-    element::{
-        desktop::{launch_at_login, quit, set_launch_at_login},
-        open_url,
-    },
+    element::desktop::{launch_at_login, quit, set_launch_at_login},
+    geometry::Axis,
     prelude::*,
 };
 
@@ -117,24 +115,31 @@ fn next_hour() -> NaiveDateTime {
     now.date().and_hms_opt(now.hour(), 0, 0).unwrap() + Duration::hours(1)
 }
 
-fn command(
-    label: impl IntoReactive<SharedString>,
-    disabled: bool,
-    action: impl Fn() + 'static,
-) -> impl IntoElement {
-    button()
-        .flex_shrink_0()
+fn chip<E: Styled + ComponentBuilder>(el: E) -> E {
+    el.flex_shrink_0()
         .rounded(px(5.))
         .px(px(9.))
         .py(px(5.))
         .bg(move || theme().muted)
         .hover(|style| style.bg(move || theme().accent))
         .border_1()
-        .border_color(hsla(0., 0., 0., 0.))
+        .border_color(AdaptiveColor::TRANSPARENT)
         .focus_visible(|style| style.border_color(move || theme().ring))
-        .disabled(disabled)
+}
+
+fn command(
+    label: impl IntoReactive<SharedString>,
+    disabled: impl IntoReactive<bool>,
+    action: impl Fn() + 'static,
+) -> impl IntoElement {
+    chip(button())
+        .disabled(disabled.into_reactive())
         .on_press(action)
         .child(text(label).text_sm().text_color(move || theme().foreground))
+}
+
+fn external_link(label: &'static str, href: &'static str) -> impl IntoElement {
+    chip(link().href(href)).child(text(label).text_sm().text_color(move || theme().foreground))
 }
 
 fn heading(label: impl IntoReactive<SharedString>) -> impl IntoElement {
@@ -151,7 +156,7 @@ fn field_label(label: &'static str) -> impl IntoElement {
         .text_color(move || theme().foreground)
 }
 
-fn caption(label: impl IntoReactive<SharedString>) -> impl IntoElement {
+fn caption(label: impl IntoReactive<SharedString>) -> Text {
     text(label)
         .text_size(px(13.))
         .text_color(move || theme().muted_foreground)
@@ -199,7 +204,7 @@ pub(super) fn content(state: State) -> impl IntoElement {
                 .child(divider())
                 .child(editor(state, language, draft, &title))
                 .child(divider())
-                .child(countdowns(state, language, draft, delete, title.clone()))
+                .child(countdowns(state, language, draft, delete, title))
                 .child(divider())
                 .child(caption(move || {
                     state.path.with(|path| {
@@ -221,13 +226,13 @@ pub(super) fn content(state: State) -> impl IntoElement {
                             state.read_only,
                             move || {
                                 let position = Position::default();
-                                if state.save(|config| config.position = position.clone()) {
-                                    if let Some(widget) = state.widget_window.get_untracked() {
-                                        let mut frame = state.frame(&position);
-                                        frame.width = None;
-                                        frame.height = None;
-                                        widget.set_bounds(frame);
-                                    }
+                                if state.save(|config| config.position = position.clone())
+                                    && let Some(widget) = state.widget_window.get_untracked()
+                                {
+                                    let mut frame = state.frame(&position);
+                                    frame.width = None;
+                                    frame.height = None;
+                                    widget.set_bounds(frame);
                                 }
                             },
                         ))
@@ -239,16 +244,11 @@ pub(super) fn content(state: State) -> impl IntoElement {
                     view()
                         .flex_row()
                         .gap(px(8.))
-                        .child(command(
+                        .child(external_link(
                             concat!("Countdowner ", env!("CARGO_PKG_VERSION")),
-                            false,
-                            || {
-                                let _ = open_url("https://github.com/Star-Trails/countdowner");
-                            },
+                            "https://github.com/Star-Trails/countdowner",
                         ))
-                        .child(command("Native Shell 0.7.2", false, || {
-                            let _ = open_url("https://nsh.dev");
-                        })),
+                        .child(external_link("Native Shell 0.8.1", "https://nsh.dev")),
                 )
         })))
         .child(
@@ -259,10 +259,10 @@ pub(super) fn content(state: State) -> impl IntoElement {
                 .border_t_1()
                 .border_color(move || theme().border)
                 .bg(move || theme().muted)
-                .child(dynamic(move || {
-                    let status = state.status.get();
-                    (!status.is_empty()).then(|| caption(status))
-                }))
+                .child(when(
+                    move || state.status.with(|status| !status.is_empty()),
+                    move || caption(move || state.status.get()),
+                ))
                 .child(caption(move || language.get().tr("autosaveHint"))),
         )
 }
@@ -279,7 +279,9 @@ fn preferences(
         .child(heading(language.tr("appearance")))
         .child(field_label(language.tr("language")))
         .child(
-            view()
+            radio_group()
+                .axis(Axis::Horizontal)
+                .accessibility_label(language.tr("language"))
                 .flex_row()
                 .flex_wrap()
                 .gap(px(6.))
@@ -296,28 +298,35 @@ fn preferences(
         )
         .child(field_label(language.tr("theme")))
         .child(
-            view().flex_row().flex_wrap().gap(px(6.)).child(
-                [
-                    (Theme::System, "followSystem"),
-                    (Theme::Light, "light"),
-                    (Theme::Dark, "dark"),
-                ]
-                .map(|(choice, key)| {
-                    option(
-                        text(language.tr(key)).font_weight(FontWeight::MEDIUM),
-                        move || theme_choice.get() == choice,
-                        state.read_only,
-                        move || {
-                            state.save(|config| config.theme = choice);
-                        },
-                    )
-                }),
-            ),
+            radio_group()
+                .axis(Axis::Horizontal)
+                .accessibility_label(language.tr("theme"))
+                .flex_row()
+                .flex_wrap()
+                .gap(px(6.))
+                .child(
+                    [
+                        (Theme::System, "followSystem"),
+                        (Theme::Light, "light"),
+                        (Theme::Dark, "dark"),
+                    ]
+                    .map(|(choice, key)| {
+                        option(
+                            text(language.tr(key)).font_weight(FontWeight::MEDIUM),
+                            move || theme_choice.get() == choice,
+                            state.read_only,
+                            move || {
+                                state.save(|config| config.theme = choice);
+                            },
+                        )
+                    }),
+                ),
         )
         .child(check(
             language.tr("startAtLogin"),
             login,
             move || state.read_only || login_busy.get(),
+            None,
             move |enabled| {
                 login_busy.set(true);
                 spawn(async move {
@@ -340,7 +349,10 @@ fn option(
     disabled: bool,
     action: impl Fn() + 'static,
 ) -> impl IntoElement {
-    button()
+    let selected = computed(selected);
+    radio()
+        .checked(selected)
+        .disabled(disabled)
         .flex_shrink_0()
         .rounded(px(5.))
         .px(px(9.))
@@ -348,16 +360,19 @@ fn option(
         .border_1()
         .border_color(move || theme().border)
         .bg(move || {
-            if selected() {
+            if selected.get() {
                 theme().accent
             } else {
-                hsla(0., 0., 0., 0.).into()
+                AdaptiveColor::TRANSPARENT
             }
         })
         .hover(|style| style.bg(move || theme().accent))
         .focus_visible(|style| style.border_color(move || theme().ring))
-        .disabled(disabled)
-        .on_press(action)
+        .on_change(move |checked: &bool| {
+            if *checked {
+                action();
+            }
+        })
         .child(label.text_sm().text_color(move || theme().foreground))
 }
 
@@ -371,9 +386,10 @@ fn check(
     label: &'static str,
     checked: Signal<bool>,
     disabled: impl Fn() -> bool + 'static,
+    described_by: Option<ElementRef>,
     action: impl Fn(bool) + 'static,
 ) -> impl IntoElement {
-    checkbox()
+    let mut el = checkbox()
         .checked(checked)
         .disabled(disabled)
         .app_class("flex-row items-center gap-2")
@@ -384,8 +400,11 @@ fn check(
             text(move || if checked.get() { "✓" } else { "" })
                 .text_color(move || theme().primary_foreground),
         )
-        .on_change(move |value: &bool| action(*value))
-        .child(field_label(label))
+        .on_change(move |value: &bool| action(*value));
+    if let Some(target) = described_by {
+        el = el.accessibility_described_by(target);
+    }
+    el.child(field_label(label))
 }
 
 fn editor(
@@ -395,6 +414,7 @@ fn editor(
     title: &ElementRef,
 ) -> impl IntoElement + use<> {
     let editing = computed(move || draft.id.with(Option::is_some));
+    let time_help = element_ref();
     view().gap(px(8.))
         .child(heading(move || language.tr(if editing.get() { "editCountdown" } else { "newCountdown" })))
         .child(input().value(draft.title).placeholder(language.tr("title"))
@@ -410,7 +430,9 @@ fn editor(
             .child(date_picker()
                 .value(move || DatePickerValue::from(draft.date.get()))
                 .first_day_of_week(move || u32::from(locale_settings().first_day_of_week.number() % 7))
+                .date_format("%Y-%m-%d")
                 .accessibility_label(language.tr("date"))
+                .accessibility_described_by(time_help)
                 .disabled(state.read_only)
                 .offset(px(6.))
                 .popup_class("p-3 rounded-lg border border-border bg-popover shadow-md")
@@ -427,16 +449,16 @@ fn editor(
             .child(command(language.tr("tomorrow"), state.read_only, move || {
                 draft.date.set(Local::now().date_naive().succ_opt().unwrap());
             })))
-        .child(check(language.tr("dateOnly"), draft.date_only, move || state.read_only, move |value| draft.date_only.set(value)))
-        .child(dynamic(move || (!draft.date_only.get()).then(|| view().flex_row().flex_wrap().items_center().gap(px(8.))
+        .child(check(language.tr("dateOnly"), draft.date_only, move || state.read_only, Some(time_help), move |value| draft.date_only.set(value)))
+        .child(when(move || !draft.date_only.get(), move || view().flex_row().flex_wrap().items_center().gap(px(8.))
             .child(field_label(language.tr("hour")))
-            .child(clock_input(draft.hour, 23., language.tr("hourInput"), state.read_only))
+            .child(clock_input(draft.hour, 23., language.tr("hourInput"), state.read_only, time_help))
             .child(field_label(language.tr("minute")))
-            .child(clock_input(draft.minute, 59., language.tr("minuteInput"), state.read_only)))))
-        .child(caption(language.tr("timeHelp")))
+            .child(clock_input(draft.minute, 59., language.tr("minuteInput"), state.read_only, time_help))))
+        .child(caption(language.tr("timeHelp")).element_ref(&time_help))
         .child(view().flex_row().gap(px(8.))
             .child(button().rounded(px(5.)).px(px(10.)).py(px(6.))
-                .border_1().border_color(hsla(0., 0., 0., 0.))
+                .border_1().border_color(AdaptiveColor::TRANSPARENT)
                 .bg(move || theme().primary)
                 .hover(|style| style.opacity(0.88))
                 .focus_visible(|style| style.border_color(move || theme().ring))
@@ -444,7 +466,7 @@ fn editor(
                 .on_press(move || draft.save(state, language))
                 .child(text(move || language.tr(if editing.get() { "saveChanges" } else { "addCountdown" }))
                     .text_sm().font_weight(FontWeight::SEMIBOLD).text_color(move || theme().primary_foreground)))
-            .child(dynamic(move || editing.get().then(|| command(language.tr("cancel"), false, move || draft.reset())))))
+            .child(when(editing, move || command(language.tr("cancel"), false, move || draft.reset()))))
 }
 
 fn calendar_item(language: Language, entry: &CalendarEntry) -> impl IntoElement + use<> {
@@ -478,6 +500,7 @@ fn clock_input(
     max: f64,
     label: &'static str,
     disabled: bool,
+    described_by: ElementRef,
 ) -> impl IntoElement {
     number_input()
         .value(value)
@@ -491,6 +514,7 @@ fn clock_input(
         .increment_button_class("size-8 items-center justify-center bg-muted text-foreground")
         .increment_button(text("+").text_sm().text_color(move || theme().foreground))
         .accessibility_label(label)
+        .accessibility_described_by(described_by)
         .on_change(move |next: &Option<f64>| value.set(*next))
 }
 
@@ -502,41 +526,53 @@ fn countdowns(
     title: ElementRef,
 ) -> impl IntoElement {
     let sort = computed(move || state.config.with(|config| config.sort));
+    let items = computed(move || {
+        state
+            .config
+            .with(|config| config.ordered().into_iter().cloned().collect::<Vec<_>>())
+    });
+    let count = computed(move || items.with(Vec::len));
+    let empty = computed(move || count.get() == 0);
     view()
         .gap(px(8.))
         .child(heading(language.tr("countdowns")))
         .child(
-            view().flex_row().flex_wrap().gap(px(6.)).child(
-                [
-                    (Sort::Manual, "sortManual"),
-                    (Sort::Deadline, "sortDeadline"),
-                ]
-                .map(|(choice, key)| {
-                    option(
-                        text(language.tr(key)).font_weight(FontWeight::MEDIUM),
-                        move || sort.get() == choice,
-                        state.read_only,
-                        move || {
-                            state.save(|config| config.sort = choice);
-                        },
-                    )
-                }),
-            ),
+            radio_group()
+                .axis(Axis::Horizontal)
+                .accessibility_label(language.tr("countdowns"))
+                .flex_row()
+                .flex_wrap()
+                .gap(px(6.))
+                .child(
+                    [
+                        (Sort::Manual, "sortManual"),
+                        (Sort::Deadline, "sortDeadline"),
+                    ]
+                    .map(|(choice, key)| {
+                        option(
+                            text(language.tr(key)).font_weight(FontWeight::MEDIUM),
+                            move || sort.get() == choice,
+                            state.read_only,
+                            move || {
+                                state.save(|config| config.sort = choice);
+                            },
+                        )
+                    }),
+                ),
         )
-        .child(dynamic(move || {
-            state.config.with(|config| {
-                let items = config.ordered();
-                if items.is_empty() {
-                    return caption(language.tr("emptyCountdowns")).into_element();
-                }
-                let rows = items
-                    .iter()
-                    .enumerate()
-                    .map(|(index, item)| {
-                        let item = (*item).clone();
-                        let id = item.id.clone();
-                        let target = item.target;
-                        let title = title.clone();
+        .child(
+            when(empty, move || caption(language.tr("emptyCountdowns"))).otherwise(move || {
+                view().gap(px(8.)).child(each(
+                    items,
+                    |item: &Countdown| item.id.clone(),
+                    move |item, index| {
+                        let id = item.with_untracked(|item| item.id.clone());
+                        let armed = computed({
+                            let id = id.clone();
+                            move || {
+                                delete.with(|pending| pending.as_deref() == Some(id.as_str()))
+                            }
+                        });
                         let move_item = |direction: isize| {
                             let id = id.clone();
                             move || {
@@ -565,19 +601,22 @@ fn countdowns(
                                     .flex_wrap()
                                     .gap(px(8.))
                                     .child(
-                                        text(item.title.clone())
+                                        text(move || item.with(|item| item.title.clone()))
                                             .flex_1()
                                             .font_family(language.title_font())
                                             .font_weight(FontWeight::NORMAL)
                                             .text_color(move || theme().foreground),
                                     )
                                     .child(caption(move || {
-                                        language.remaining(remaining(target, state.now.get()))
+                                        language.remaining(remaining(
+                                            item.with(|item| item.target),
+                                            state.now.get(),
+                                        ))
                                     })),
                             )
                             .child(caption(move || {
                                 let _ = locale_settings();
-                                target
+                                item.with(|item| item.target)
                                     .with_timezone(&Local)
                                     .format("%Y-%m-%d %H:%M %Z")
                                     .to_string()
@@ -591,64 +630,68 @@ fn countdowns(
                                         language.tr("edit"),
                                         state.read_only,
                                         move || {
-                                            draft.edit(&item);
+                                            item.with_untracked(|item| draft.edit(item));
                                             title.focus();
                                         },
                                     ))
                                     .child(command(
                                         language.tr("moveUp"),
-                                        state.read_only
-                                            || config.sort != Sort::Manual
-                                            || index == 0,
+                                        move || {
+                                            state.read_only
+                                                || sort.get() != Sort::Manual
+                                                || index.get() == 0
+                                        },
                                         move_item(-1),
                                     ))
                                     .child(command(
                                         language.tr("moveDown"),
-                                        state.read_only
-                                            || config.sort != Sort::Manual
-                                            || index + 1 == items.len(),
+                                        move || {
+                                            state.read_only
+                                                || sort.get() != Sort::Manual
+                                                || index.get() + 1 >= count.get()
+                                        },
                                         move_item(1),
                                     ))
-                                    .child(dynamic(move || {
-                                        let armed = delete.with(|pending| {
-                                            pending.as_deref() == Some(id.as_str())
-                                        });
-                                        let id = id.clone();
+                                    .child(
                                         view()
                                             .flex_row()
                                             .gap(px(6.))
                                             .child(command(
-                                                language.tr(if armed {
-                                                    "confirmDelete"
-                                                } else {
-                                                    "delete"
-                                                }),
-                                                state.read_only,
                                                 move || {
-                                                    if armed {
-                                                        state.delete(&id);
-                                                        delete.set(None);
-                                                        if draft.id.with_untracked(|current| {
-                                                            current.as_deref() == Some(id.as_str())
-                                                        }) {
-                                                            draft.reset();
-                                                        }
+                                                    language.tr(if armed.get() {
+                                                        "confirmDelete"
                                                     } else {
-                                                        delete.set(Some(id.clone()));
+                                                        "delete"
+                                                    })
+                                                },
+                                                state.read_only,
+                                                {
+                                                    let id = id.clone();
+                                                    move || {
+                                                        if armed.get_untracked() {
+                                                            state.delete(&id);
+                                                            delete.set(None);
+                                                            if draft.id.with_untracked(|current| {
+                                                                current.as_deref()
+                                                                    == Some(id.as_str())
+                                                            }) {
+                                                                draft.reset();
+                                                            }
+                                                        } else {
+                                                            delete.set(Some(id.clone()));
+                                                        }
                                                     }
                                                 },
                                             ))
-                                            .child(armed.then(|| {
+                                            .child(when(armed, move || {
                                                 command(language.tr("cancel"), false, move || {
                                                     delete.set(None)
                                                 })
-                                            }))
-                                    })),
+                                            })),
+                                    ),
                             )
-                            .into_element()
-                    })
-                    .collect::<Vec<_>>();
-                view().gap(px(8.)).child(rows).into_element()
-            })
-        }))
+                    },
+                ))
+            }),
+        )
 }

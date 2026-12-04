@@ -341,7 +341,7 @@ impl Config {
     pub(crate) fn ordered(&self) -> Vec<&Countdown> {
         let mut items: Vec<&Countdown> = self.countdowns.iter().collect();
         if self.sort == Sort::Deadline {
-            items.sort_by(|a, b| a.target.cmp(&b.target));
+            items.sort_by_key(|a| a.target);
         }
         items
     }

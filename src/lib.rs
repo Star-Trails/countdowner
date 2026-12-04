@@ -3,7 +3,7 @@ mod settings;
 mod strings;
 mod widget;
 
-use std::{cell::RefCell, path::PathBuf, time::Duration};
+use std::{path::PathBuf, time::Duration};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use chrono::{DateTime, Utc};
@@ -102,9 +102,10 @@ impl State {
             && (state.bounds.size.width.0 - 340.0).abs() < 1.0
             && (state.bounds.size.height.0 - old_height).abs() < 1.0
         {
-            let mut frame = WindowFrame::default();
-            frame.height = Some(px(new_height));
-            window.set_bounds(frame);
+            window.set_bounds(WindowFrame {
+                height: Some(px(new_height)),
+                ..Default::default()
+            });
         }
     }
 
@@ -138,12 +139,13 @@ impl State {
             }
             None => (position.x as f32, position.y as f32, width, height),
         };
-        let mut frame = WindowFrame::default();
-        frame.x = Some(px(x));
-        frame.y = Some(px(y));
-        frame.width = Some(px(width));
-        frame.height = Some(px(height));
-        frame
+        WindowFrame {
+            x: Some(px(x)),
+            y: Some(px(y)),
+            width: Some(px(width)),
+            height: Some(px(height)),
+            ..Default::default()
+        }
     }
 }
 
@@ -226,24 +228,18 @@ pub fn App() -> impl IntoElement {
             state.show_settings();
         }
     });
-    let refresh = RefCell::new(None::<Spawned<()>>);
     effect(move || {
         let previous = state.now.get();
         let _ = wake_count();
         let now = clock();
         let delay = state.config.with(|config| config.next_refresh(now));
-        if let Some(previous) = refresh.borrow_mut().take() {
-            previous.cancel();
-        }
         if (now - previous).num_milliseconds().unsigned_abs() > 1000 {
             state.now.set(now);
         } else {
-            *refresh.borrow_mut() = Some(set_timeout(
-                delay.unwrap_or(Duration::from_secs(60)),
-                move || {
-                    state.now.set(clock());
-                },
-            ));
+            let task = set_timeout(delay.unwrap_or(Duration::from_secs(60)), move || {
+                state.now.set(clock());
+            });
+            cleanup(move || task.cancel());
         }
     });
 
@@ -365,6 +361,154 @@ mod tests {
         app.press("label:Delete").unwrap();
         app.press("label:Confirm delete").unwrap();
         assert!(Config::load(&path).unwrap().unwrap().countdowns.is_empty());
+    }
+
+    #[test]
+    fn settings_radio_groups_links_and_accessibility() {
+        use nsh_core::{Checked, geometry::Axis};
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = EngineConfig::new(Root::of::<App>());
+        config.environment.os = Os::Windows;
+        config.environment.locale = Locale::EN_US;
+        config.data_dir = Some(dir.path().to_owned());
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("id:draft-title").unwrap();
+
+        for group in [
+            "role:radiogroup[Language]",
+            "role:radiogroup[Theme]",
+            "role:radiogroup[Countdowns]",
+        ] {
+            assert_eq!(
+                app.screen().accessibility_orientation(group),
+                Ok(Some(Axis::Horizontal)),
+                "{group}"
+            );
+        }
+        assert_eq!(
+            app.screen()
+                .accessibility_state("role:radio[Follow system]")
+                .unwrap()
+                .checked,
+            Some(Checked::True)
+        );
+        assert_eq!(
+            app.screen()
+                .accessibility_state("role:radio[Dark]")
+                .unwrap()
+                .checked,
+            Some(Checked::False)
+        );
+
+        let path = dir.path().join("config.json");
+        app.press("role:radio[Dark]").unwrap();
+        assert_eq!(Config::load(&path).unwrap().unwrap().theme, Theme::Dark);
+        assert_eq!(
+            app.screen()
+                .accessibility_state("role:radio[Dark]")
+                .unwrap()
+                .checked,
+            Some(Checked::True)
+        );
+
+        let help_id = app
+            .screen()
+            .id("text:Date only means 00:00. Times use your local timezone.")
+            .unwrap();
+        for described in [
+            "label:Date",
+            "role:checkbox[Date only (00:00)]",
+            "label:Hour input",
+            "label:Minute input",
+        ] {
+            assert_eq!(
+                app.screen().accessibility_described_by(described),
+                Ok(Some(help_id)),
+                "{described}"
+            );
+        }
+
+        let about_app = format!("role:link[Countdowner {}]", env!("CARGO_PKG_VERSION"));
+        app.press(&about_app).unwrap();
+        app.press("role:link[Native Shell 0.8.1]").unwrap();
+        assert_eq!(
+            app.screen().opened_urls(),
+            ["https://github.com/Star-Trails/countdowner", "https://nsh.dev"]
+        );
+
+        app.press("role:radio[日本語]").unwrap();
+        app.wait_for("text:このアプリについて").unwrap();
+        assert_eq!(
+            Config::load(&path).unwrap().unwrap().language,
+            Language::Ja
+        );
+    }
+
+    #[test]
+    fn settings_keyed_manual_reorder_and_button_states() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        let target = Utc::now().fixed_offset() + chrono::Duration::hours(2);
+        let mut saved = Config::default();
+        saved.countdowns = [("first", 0), ("second", 1)]
+            .map(|(id, days)| model::Countdown {
+                id: id.to_owned(),
+                title: id.to_owned(),
+                target: target + chrono::Duration::days(days),
+                time_zone: "Local".to_owned(),
+            })
+            .to_vec();
+        saved.save(&path).unwrap();
+
+        let mut config = EngineConfig::new(Root::of::<App>());
+        config.environment.os = Os::Windows;
+        config.environment.locale = Locale::EN_US;
+        config.data_dir = Some(dir.path().to_owned());
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("label:Settings").unwrap();
+        app.press("label:Settings").unwrap();
+        app.wait_for("id:draft-title").unwrap();
+
+        assert!(!app.screen().enabled("role:button[Move up] >> nth=0").unwrap());
+        assert!(
+            !app.screen()
+                .enabled("role:button[Move down] >> nth=0")
+                .unwrap()
+        );
+
+        app.press("role:radio[Manual order]").unwrap();
+        assert!(!app.screen().enabled("role:button[Move up] >> nth=0").unwrap());
+        assert!(
+            app.screen()
+                .enabled("role:button[Move down] >> nth=0")
+                .unwrap()
+        );
+        assert!(app.screen().enabled("role:button[Move up] >> nth=1").unwrap());
+        assert!(
+            !app.screen()
+                .enabled("role:button[Move down] >> nth=1")
+                .unwrap()
+        );
+
+        app.press("role:button[Move down] >> nth=0").unwrap();
+        let reordered = Config::load(&path).unwrap().unwrap();
+        assert_eq!(reordered.sort, model::Sort::Manual);
+        assert_eq!(reordered.countdowns[0].id, "second");
+        assert_eq!(reordered.countdowns[1].id, "first");
+        assert!(!app.screen().enabled("role:button[Move up] >> nth=0").unwrap());
+        assert!(
+            app.screen()
+                .enabled("role:button[Move down] >> nth=0")
+                .unwrap()
+        );
+
+        app.press("text:Delete >> nth=0").unwrap();
+        app.wait_for("text:Confirm delete").unwrap();
+        app.press("role:button[Cancel]").unwrap();
+        app.wait_for_gone("text:Confirm delete", Duration::from_secs(1))
+            .unwrap();
+        assert_eq!(Config::load(&path).unwrap().unwrap().countdowns.len(), 2);
     }
 }
 
