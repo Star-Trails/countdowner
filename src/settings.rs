@@ -4,7 +4,12 @@ use nsh_base::{
     input, link, number_input, radio, radio_group, theme,
 };
 use nsh_core::{
-    element::desktop::{launch_at_login, quit, set_launch_at_login},
+    LiveRegion,
+    element::{
+        LinkedSignal,
+        desktop::{launch_at_login, quit, set_launch_at_login},
+        linked_signal,
+    },
     geometry::Axis,
     prelude::*,
 };
@@ -169,7 +174,10 @@ fn divider() -> impl IntoElement {
 pub(super) fn content(state: State) -> impl IntoElement {
     let draft = Draft::new();
     let title = element_ref();
-    let delete = signal(None::<String>);
+    let delete = linked_signal(move || {
+        state.config.with(|_| ());
+        None::<String>
+    });
     let login = signal(false);
     let login_busy = signal(true);
     spawn(async move {
@@ -248,7 +256,7 @@ pub(super) fn content(state: State) -> impl IntoElement {
                             concat!("Countdowner ", env!("CARGO_PKG_VERSION")),
                             "https://github.com/Star-Trails/countdowner",
                         ))
-                        .child(external_link("Native Shell 0.8.1", "https://nsh.dev")),
+                        .child(external_link("Native Shell 0.10.1", "https://nsh.dev")),
                 )
         })))
         .child(
@@ -261,7 +269,11 @@ pub(super) fn content(state: State) -> impl IntoElement {
                 .bg(move || theme().muted)
                 .child(when(
                     move || state.status.with(|status| !status.is_empty()),
-                    move || caption(move || state.status.get()),
+                    move || {
+                        caption(move || state.status.get())
+                            .role(AccessibilityRole::Status)
+                            .accessibility_live_region(Reactive::Static(LiveRegion::Polite))
+                    },
                 ))
                 .child(caption(move || language.get().tr("autosaveHint"))),
         )
@@ -419,7 +431,7 @@ fn editor(
         .child(heading(move || language.tr(if editing.get() { "editCountdown" } else { "newCountdown" })))
         .child(input().value(draft.title).placeholder(language.tr("title"))
             .label(language.tr("title")).test_id("draft-title")
-            .font_family(language.title_input_font())
+            .font_family(language.title_font())
             .element_ref(title).disabled(state.read_only)
             .rounded(px(5.)).border_1().border_color(move || theme().border)
             .h(px(34.)).px(px(8.)).text_color(move || theme().foreground)
@@ -522,7 +534,7 @@ fn countdowns(
     state: State,
     language: Language,
     draft: Draft,
-    delete: Signal<Option<String>>,
+    delete: LinkedSignal<Option<String>>,
     title: ElementRef,
 ) -> impl IntoElement {
     let sort = computed(move || state.config.with(|config| config.sort));
@@ -670,7 +682,6 @@ fn countdowns(
                                                     move || {
                                                         if armed.get_untracked() {
                                                             state.delete(&id);
-                                                            delete.set(None);
                                                             if draft.id.with_untracked(|current| {
                                                                 current.as_deref()
                                                                     == Some(id.as_str())

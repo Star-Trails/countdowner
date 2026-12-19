@@ -13,12 +13,12 @@ use nsh_core::{
         WindowPosition, Workspaces,
     },
     element::{
-        ImageSrc, data_dir,
+        ImageSrc, LinkedSignal, data_dir,
         desktop::{
-            MenuItem, WindowRef, current_window, displays, on_reopen, quit, set_quit_mode,
-            set_tray, tray, window,
+            MenuItem, WindowRef, current_window, displays, on_reopen, quit, set_dock_menu,
+            set_quit_mode, set_tray, tray, window,
         },
-        next_second_instance, set_color_scheme,
+        linked_signal, next_second_instance, set_color_scheme,
     },
     platform::{Appearance, Locale},
     prelude::*,
@@ -41,7 +41,7 @@ struct State {
     settings_open: Signal<bool>,
     settings_window: Signal<Option<WindowRef>>,
     widget_window: Signal<Option<WindowRef>>,
-    deleting: Signal<Option<String>>,
+    deleting: LinkedSignal<Option<String>>,
 }
 
 impl State {
@@ -84,9 +84,7 @@ impl State {
     }
 
     fn delete(self, id: &str) {
-        if self.save(|config| config.countdowns.retain(|item| item.id != id)) {
-            self.deleting.set(None);
-        }
+        self.save(|config| config.countdowns.retain(|item| item.id != id));
     }
 
     fn resize_widget_to_count(self, next: &Config) {
@@ -181,16 +179,21 @@ pub fn App() -> impl IntoElement {
         Ok(config) => (config.flatten().unwrap_or_else(default), None),
         Err(error) => (default(), Some(error)),
     };
+    let settings_open = signal(config.countdowns.is_empty() || error.is_some());
+    let config = signal(config);
     let state = State {
         read_only: error.is_some(),
-        settings_open: signal(config.countdowns.is_empty() || error.is_some()),
+        settings_open,
         settings_window: signal(None),
         widget_window: signal(None),
-        config: signal(config),
+        config,
         path: signal(path),
         status: signal(error.unwrap_or_default()),
         now: signal(clock()),
-        deleting: signal(None),
+        deleting: linked_signal(move || {
+            config.with(|_| ());
+            None
+        }),
     };
 
     let language = computed(move || state.config.with(|config| config.language));
@@ -219,6 +222,9 @@ pub fn App() -> impl IntoElement {
                 ])
                 .on_click(move |_| state.show_settings()),
         );
+        set_dock_menu(vec![
+            MenuItem::new(language.tr("settings")).on_select(move || state.show_settings()),
+        ]);
     });
     set_quit_mode(QuitMode::Explicit);
     on_reopen(move || state.show_settings());
@@ -431,11 +437,12 @@ mod tests {
 
         let about_app = format!("role:link[Countdowner {}]", env!("CARGO_PKG_VERSION"));
         app.press(&about_app).unwrap();
-        app.press("role:link[Native Shell 0.8.1]").unwrap();
+        app.press("role:link[Native Shell 0.10.1]").unwrap();
         assert_eq!(
             app.screen().opened_urls(),
             ["https://github.com/Star-Trails/countdowner", "https://nsh.dev"]
         );
+        assert!(app.screen().id("role:status[Saved]").is_ok());
 
         app.press("role:radio[日本語]").unwrap();
         app.wait_for("text:このアプリについて").unwrap();
@@ -509,15 +516,21 @@ mod tests {
         app.wait_for_gone("text:Confirm delete", Duration::from_secs(1))
             .unwrap();
         assert_eq!(Config::load(&path).unwrap().unwrap().countdowns.len(), 2);
+
+        // Changing the saved configuration automatically disarms delete confirmation.
+        app.press("text:Delete >> nth=0").unwrap();
+        app.wait_for("text:Confirm delete").unwrap();
+        app.press("role:button[Move down] >> nth=0").unwrap();
+        app.wait_for_gone("text:Confirm delete", Duration::from_secs(1))
+            .unwrap();
+        assert_eq!(Config::load(&path).unwrap().unwrap().countdowns.len(), 2);
     }
 }
 
 #[cfg(test)]
 #[test]
-fn widget_requires_a_hold_before_reordering() {
-    use std::time::SystemTime;
-
-    use nsh_core::{element::Root, platform::Os, time::Clock};
+fn widget_drag_and_drop_reorders_rows() {
+    use nsh_core::{element::Root, platform::Os};
     use nsh_engine::EngineConfig;
     use nsh_testing::{DragOptions, Headless};
 
@@ -538,18 +551,25 @@ fn widget_requires_a_hold_before_reordering() {
     config.environment.os = Os::Windows;
     config.environment.locale = Locale::EN_US;
     config.data_dir = Some(dir.path().to_owned());
-    config.clock = Clock::manual(SystemTime::now());
     let mut app = Headless::start(config).unwrap();
     app.wait_for("text:first").unwrap();
     let grip = "label:Reorder >> nth=0";
     let down = point(px(0.), px(94.));
-    app.drag(grip, down, DragOptions::default()).unwrap();
+
+    // Dragging the title text does not start a reorder.
+    app.drag("text:first", down, DragOptions::default())
+        .unwrap();
     assert_eq!(Config::load(&path).unwrap().unwrap(), saved);
 
-    let mut hold = DragOptions::default();
-    hold.hold = Some(Duration::from_millis(300));
-    app.drag(grip, down, hold).unwrap();
+    // Dropping the handle on its own row does not reorder.
+    app.drag(grip, point(px(0.), px(10.)), DragOptions::default())
+        .unwrap();
+    assert_eq!(Config::load(&path).unwrap().unwrap(), saved);
+
+    // Dragging the handle onto the second row reorders and switches to manual sort.
+    app.drag(grip, down, DragOptions::default()).unwrap();
     let reordered = Config::load(&path).unwrap().unwrap();
     assert_eq!(reordered.sort, model::Sort::Manual);
     assert_eq!(reordered.countdowns[0].id, "second");
+    assert_eq!(reordered.countdowns[1].id, "first");
 }

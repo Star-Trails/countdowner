@@ -1,11 +1,8 @@
-use std::{
-    f32::consts::{FRAC_PI_2, TAU},
-    time::Duration,
-};
+use std::f32::consts::{FRAC_PI_2, TAU};
 
 use chrono::Local;
 use nsh_base::theme;
-use nsh_core::{desktop::ResizeEdge, prelude::*};
+use nsh_core::{FadingEdge, desktop::ResizeEdge, prelude::*};
 
 use crate::{
     State,
@@ -13,7 +10,6 @@ use crate::{
 };
 
 const ROW_GAP: f32 = 14.0;
-const REORDER_HOLD: Duration = Duration::from_millis(300);
 
 pub(super) fn content(state: State) -> impl IntoElement {
     let language = computed(move || state.config.with(|config| config.language));
@@ -77,29 +73,25 @@ pub(super) fn content(state: State) -> impl IntoElement {
                 ),
         )
         .child(view().h(px(1.)).flex_shrink_0().bg(move || theme().border))
-        .child(scroll().flex_1().min_h(px(0.)).child(
-            when(empty, move || {
-                text(move || language.get().tr("emptyCountdowns"))
-                    .text_color(move || theme().muted_foreground)
-            })
-            .otherwise(move || {
-                view().gap(px(ROW_GAP)).child(each(
-                    items,
-                    |item: &Countdown| item.id.clone(),
-                    move |item, index| {
-                        row(
-                            state,
-                            language,
-                            item,
-                            index,
-                            count,
-                            row_height,
-                            countdown_size,
-                        )
-                    },
-                ))
-            }),
-        ))
+        .child(
+            scroll()
+                .flex_1()
+                .min_h(px(0.))
+                .fading_edge_length(Reactive::Static(FadingEdge::both(px(12.))))
+                .child(
+                    when(empty, move || {
+                        text(move || language.get().tr("emptyCountdowns"))
+                            .text_color(move || theme().muted_foreground)
+                    })
+                    .otherwise(move || {
+                        view().gap(px(ROW_GAP)).child(each(
+                            items,
+                            |item: &Countdown| item.id.clone(),
+                            move |item, _| row(state, language, item, row_height, countdown_size),
+                        ))
+                    }),
+                ),
+        )
         .child(resize_handles())
 }
 
@@ -107,8 +99,6 @@ fn row(
     state: State,
     language: Memo<Language>,
     item: ReadSignal<Countdown>,
-    index: ReadSignal<usize>,
-    count: Memo<usize>,
     row_height: Memo<f32>,
     countdown_size: Memo<f32>,
 ) -> impl IntoElement {
@@ -123,50 +113,42 @@ fn row(
         })
     };
     let ind = computed(move || indicator(item.with(|item| item.target), state.now.get()));
-    let drag_started = stored(None::<nsh_core::time::Instant>);
-    let dragging = signal(false);
     let handle = view()
         .size(px(24.))
         .flex_shrink_0()
         .items_center()
         .justify_center()
         .rounded(px(4.))
+        .disabled(state.read_only)
         .hover(|style| style.bg(move || theme().muted))
         .label(move || language.get().tr("reorder"))
-        .pan_enabled(!state.read_only)
-        .on_press_down(move || {
-            state.deleting.set(None);
-            drag_started.replace(Some(nsh_core::time::now()));
-        })
-        .on_pan_start(move |_: &PanEvent| {
-            dragging.set(
-                drag_started
-                    .replace(None)
-                    .is_some_and(|start| nsh_core::time::now() - start >= REORDER_HOLD),
-            );
-        })
-        .on_pan_end({
-            let id = id.clone();
-            move |pan: &PanEvent| {
-                let dragged = dragging.get_untracked();
-                dragging.set(false);
-                let count = count.get_untracked();
-                if !dragged || pan.cancelled || count == 0 {
-                    return;
-                }
-                let index = index.get_untracked();
-                let steps =
-                    (pan.translation.y.0 / (row_height.get_untracked() + ROW_GAP)).round() as isize;
-                let anchor = index.saturating_add_signed(steps).min(count - 1);
-                if anchor != index {
-                    state.save(|config| {
-                        let anchor = config.ordered()[anchor].id.clone();
-                        config.reorder(&id, &anchor);
-                    });
-                }
-            }
-        })
+        .on_press_down(move || state.deleting.set(None))
         .child(text("⠿").text_color(move || theme().muted_foreground));
+    let handle = if state.read_only {
+        handle
+    } else {
+        handle
+            .app_class("data-dragging:bg-muted data-dragging:opacity-60")
+            .drag_value(DragValue::new(id.clone()))
+            .drag_preview(
+                view()
+                    .max_w(px(240.))
+                    .px(px(10.))
+                    .py(px(6.))
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(move || theme().border)
+                    .bg(move || theme().popover)
+                    .shadow_sm()
+                    .child(
+                        text(move || item.with(|item| item.title.clone()))
+                            .font_family(move || language.get().title_font())
+                            .text_sm()
+                            .text_color(move || theme().popover_foreground)
+                            .truncate(),
+                    ),
+            )
+    };
     let remove = nsh_base::button()
         .size(px(24.))
         .items_center()
@@ -197,11 +179,14 @@ fn row(
             })))
         })
         .disabled(state.read_only)
-        .on_press(move || {
-            if deleting.get_untracked() {
-                state.delete(&id);
-            } else {
-                state.deleting.set(Some(id.clone()));
+        .on_press({
+            let id = id.clone();
+            move || {
+                if deleting.get_untracked() {
+                    state.delete(&id);
+                } else {
+                    state.deleting.set(Some(id.clone()));
+                }
             }
         })
         .child(
@@ -229,20 +214,13 @@ fn row(
             })
             .size(px(20.)),
         );
-    view()
+    let row = view()
         .h(move || px(row_height.get()))
         .flex_shrink_0()
         .flex_row()
         .items_center()
         .gap(px(8.))
         .rounded(px(4.))
-        .bg(move || {
-            if dragging.get() {
-                theme().muted
-            } else {
-                AdaptiveColor::TRANSPARENT
-            }
-        })
         .child(
             view()
                 .flex_1()
@@ -297,7 +275,25 @@ fn row(
                     .label(move || language.get().tr("countdownIndicator"))
             },
         ))
-        .child(view().gap(px(4.)).child(remove).child(handle))
+        .child(view().gap(px(4.)).child(remove).child(handle));
+    if state.read_only {
+        row
+    } else {
+        let drop_id = id.clone();
+        row.app_class("data-drag-over:bg-accent")
+            .can_drop(move |value: &DragValue| {
+                value
+                    .downcast_ref::<String>()
+                    .is_some_and(|dragged| dragged != &id)
+            })
+            .on_drop(move |event: &DragEvent| {
+                if let Some(dragged) = event.value.downcast_ref::<String>() {
+                    state.save(|config| {
+                        config.reorder(dragged, &drop_id);
+                    });
+                }
+            })
+    }
 }
 
 fn gear() -> Painter {
