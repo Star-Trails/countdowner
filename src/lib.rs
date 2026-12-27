@@ -437,7 +437,11 @@ mod tests {
 
         let about_app = format!("role:link[Countdowner {}]", env!("CARGO_PKG_VERSION"));
         app.press(&about_app).unwrap();
-        app.press("role:link[Native Shell 0.10.1]").unwrap();
+        let about_nsh = format!(
+            "role:link[Native Shell {}]",
+            nsh_core::element::description::VERSION
+        );
+        app.press(&about_nsh).unwrap();
         assert_eq!(
             app.screen().opened_urls(),
             ["https://github.com/Star-Trails/countdowner", "https://nsh.dev"]
@@ -553,6 +557,11 @@ fn widget_drag_and_drop_reorders_rows() {
     config.data_dir = Some(dir.path().to_owned());
     let mut app = Headless::start(config).unwrap();
     app.wait_for("text:first").unwrap();
+    let titles = "text:/^(first|second)$/";
+    assert_eq!(
+        app.screen().match_texts(titles).unwrap(),
+        ["first", "second"]
+    );
     let grip = "label:Reorder >> nth=0";
     let down = point(px(0.), px(94.));
 
@@ -568,6 +577,10 @@ fn widget_drag_and_drop_reorders_rows() {
 
     // Dragging the handle onto the second row reorders and switches to manual sort.
     app.drag(grip, down, DragOptions::default()).unwrap();
+    assert_eq!(
+        app.screen().match_texts(titles).unwrap(),
+        ["second", "first"]
+    );
     let reordered = Config::load(&path).unwrap().unwrap();
     assert_eq!(reordered.sort, model::Sort::Manual);
     assert_eq!(reordered.countdowns[0].id, "second");

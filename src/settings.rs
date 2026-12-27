@@ -143,7 +143,7 @@ fn command(
         .child(text(label).text_sm().text_color(move || theme().foreground))
 }
 
-fn external_link(label: &'static str, href: &'static str) -> impl IntoElement {
+fn external_link(label: impl IntoReactive<SharedString>, href: &'static str) -> impl IntoElement {
     chip(link().href(href)).child(text(label).text_sm().text_color(move || theme().foreground))
 }
 
@@ -256,7 +256,10 @@ pub(super) fn content(state: State) -> impl IntoElement {
                             concat!("Countdowner ", env!("CARGO_PKG_VERSION")),
                             "https://github.com/Star-Trails/countdowner",
                         ))
-                        .child(external_link("Native Shell 0.10.1", "https://nsh.dev")),
+                        .child(external_link(
+                            format!("Native Shell {}", nsh_core::element::description::VERSION),
+                            "https://nsh.dev",
+                        )),
                 )
         })))
         .child(
